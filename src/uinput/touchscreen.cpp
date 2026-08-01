@@ -98,6 +98,12 @@ void TouchScreen::place_finger(int finger_nr, float x, float y, float pressure, 
 
     if (_state->fingers.find(finger_nr) == _state->fingers.end()) {
       // Wow, a wild finger appeared!
+      // BTN_TOUCH is the canonical contact state for a Linux touchscreen.
+      // Emit it before every other event in the first contact's frame, as
+      // required by the input event protocol for legacy pointer emulation.
+      if (_state->fingers.empty()) {
+        libevdev_uinput_write_event(ts, EV_KEY, BTN_TOUCH, 1);
+      }
       // Pick the lowest free slot: fingers.size() + 1 would collide with a slot that's
       // still in use after another finger has been released (ex: two fingers down,
       // first one lifted and placed again)
@@ -137,6 +143,11 @@ void TouchScreen::release_finger(int finger_nr) {
       return;
     }
     auto finger_slot = finger->second;
+    // Keep BTN_TOUCH asserted until the final active contact is released. It
+    // must be the first event in the synchronization frame.
+    if (_state->fingers.size() == 1) {
+      libevdev_uinput_write_event(ts, EV_KEY, BTN_TOUCH, 0);
+    }
     if (_state->current_slot != finger_slot) {
       libevdev_uinput_write_event(ts, EV_ABS, ABS_MT_SLOT, finger_slot);
       _state->current_slot = finger_slot;

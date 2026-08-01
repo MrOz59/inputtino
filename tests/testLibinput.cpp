@@ -1,10 +1,14 @@
 #include "catch2/catch_all.hpp"
 
 #include "libinput.h"
+#include <fcntl.h>
 #include <inputtino/input.hpp>
 #include <libinput.h>
 #include <linux/input-event-codes.h>
+#include <linux/input.h>
+#include <sys/ioctl.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace inputtino;
@@ -323,6 +327,39 @@ TEST_CASE("virtual touch screen", "[LIBINPUT]") {
         event = get_event(li);
         REQUIRE(libinput_event_get_type(event.get()) == LIBINPUT_EVENT_TOUCH_FRAME);
     }
+}
+
+TEST_CASE("virtual touch screen reports contact state", "[LIBINPUT]") {
+    auto touch = std::move(*TouchScreen::create());
+    const auto nodes = touch.get_nodes();
+    REQUIRE(nodes.size() == 1);
+
+    int touch_fd = -1;
+    for (int attempt = 0; attempt < 100 && touch_fd < 0; ++attempt) {
+        touch_fd = open(nodes.front().c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (touch_fd < 0) {
+            std::this_thread::sleep_for(10ms);
+        }
+    }
+    REQUIRE(touch_fd >= 0);
+    const auto btn_touch_is_down = [&]() {
+        unsigned long keys[(KEY_MAX + 1 + sizeof(unsigned long) * 8 - 1) /
+                           (sizeof(unsigned long) * 8)]{};
+        REQUIRE(ioctl(touch_fd, EVIOCGKEY(sizeof(keys)), keys) >= 0);
+        constexpr auto bits_per_word = sizeof(unsigned long) * 8;
+        return (keys[BTN_TOUCH / bits_per_word] &
+                (1UL << (BTN_TOUCH % bits_per_word))) != 0;
+    };
+
+    touch.place_finger(0, 0.1, 0.1, 0.3, 45);
+    REQUIRE(btn_touch_is_down());
+    touch.place_finger(1, 0.2, 0.2, 0.3, -45);
+    REQUIRE(btn_touch_is_down());
+    touch.release_finger(0);
+    REQUIRE(btn_touch_is_down());
+    touch.release_finger(1);
+    REQUIRE_FALSE(btn_touch_is_down());
+    close(touch_fd);
 }
 
 TEST_CASE("virtual trackpad", "[LIBINPUT]") {
