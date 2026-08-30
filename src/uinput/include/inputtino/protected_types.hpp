@@ -1,10 +1,14 @@
 #pragma once
 
+#include <cerrno>
 #include <cstring>
+#include <fcntl.h>
 #include <inputtino/input.hpp>
 #include <iostream>
 #include <libevdev/libevdev-uinput.h>
 #include <libevdev/libevdev.h>
+#include <linux/uinput.h>
+#include <sys/ioctl.h>
 #include <thread>
 #include <unistd.h>
 
@@ -12,6 +16,54 @@ namespace inputtino {
 
 using libevdev_uinput_ptr = std::shared_ptr<libevdev_uinput>;
 using libevdev_event_ptr = std::shared_ptr<input_event>;
+
+/**
+ * Create the uinput device for an already configured libevdev device.
+ *
+ * DeviceDefinition::device_phys reaches the kernel only through UI_SET_PHYS on
+ * the uinput descriptor, issued before UI_DEV_CREATE. libevdev_set_phys() is
+ * not carried into the created device and LIBEVDEV_UINPUT_OPEN_MANAGED leaves
+ * no window for the ioctl, so a definition that asks for a phys is opened here
+ * instead and closed by the deleter - libevdev only closes a descriptor it
+ * opened itself.
+ *
+ * phys is how udev tells one set of virtual devices from another; without it
+ * every uinput device this library creates looks alike, and rules that want to
+ * treat them differently - assigning them to separate seats, for instance -
+ * have nothing to match on.
+ */
+static inline Result<libevdev_uinput_ptr> create_uinput_device(libevdev *dev, const DeviceDefinition &device) {
+  libevdev_uinput *uidev = nullptr;
+
+  if (device.device_phys.empty()) {
+    auto err = libevdev_uinput_create_from_device(dev, LIBEVDEV_UINPUT_OPEN_MANAGED, &uidev);
+    if (err != 0) {
+      return Error(strerror(-err));
+    }
+    return libevdev_uinput_ptr{uidev, ::libevdev_uinput_destroy};
+  }
+
+  int fd = ::open("/dev/uinput", O_RDWR | O_CLOEXEC);
+  if (fd < 0) {
+    return Error(strerror(errno));
+  }
+  if (::ioctl(fd, UI_SET_PHYS, device.device_phys.c_str()) != 0) {
+    auto phys_err = errno;
+    ::close(fd);
+    return Error(strerror(phys_err));
+  }
+
+  auto err = libevdev_uinput_create_from_device(dev, fd, &uidev);
+  if (err != 0) {
+    ::close(fd);
+    return Error(strerror(-err));
+  }
+
+  return libevdev_uinput_ptr{uidev, [fd](libevdev_uinput *ptr) {
+                               ::libevdev_uinput_destroy(ptr);
+                               ::close(fd);
+                             }};
+}
 
 /**
  * Given a uinput fd will read all queued events available at this time up to max_events
